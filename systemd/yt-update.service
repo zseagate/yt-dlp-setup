@@ -1,0 +1,8 @@
+[Unit]
+Description=Auto-update yt-dlp (pipx)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/yt-update

@@ -1,0 +1,11 @@
+# 本地生成 / 敏感文件，禁止提交
+*.log
+cookies*.txt
+youtube-cookies.txt
+*.bak
+*.bak.*
+__pycache__/
+*.pyc
+.venv/
+.env
+.DS_Store

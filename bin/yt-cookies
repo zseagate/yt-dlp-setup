@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""yt-cookies — 自动从 Chrome / Edge / Firefox 导出 YouTube 登录 Cookie。
+
+设计要点：
+  * 扫描所有浏览器、所有配置文件；
+  * 导出前把 cookies 数据库连同 -wal/-shm 一起复制成一致快照
+    （浏览器运行中使用 WAL，只拷主库会丢最新 Cookie）；
+  * 校验关键登录 Cookie 是否为可打印 ASCII
+    （Chromium 系若密钥不可用会解出乱码，自动判为无效）；
+  * 优先使用名为 ytdlp 的专用 Firefox 配置（不会被浏览器轮换）；
+    未配置时按“最近使用时间”选择有效会话，避免误选过期 profile；
+  * 默认剔除会被轮换的 PSIDTS，避免整份 Cookie 被判失效；
+  * 原子写入 Netscape 格式文件（0600），只有找到有效来源才覆盖。
+
+用法：
+  yt-cookies                 # 自动检测并导出
+  yt-cookies firefox         # 只用 Firefox
+  yt-cookies --show          # 只检测，不写文件
+  yt-cookies --keep-psidts   # 保留 PSIDTS（默认剔除）
+"""
+
+import os
+import sys
+
+# --- 始终优先在 pipx venv 中执行，保证 yt_dlp / secretstorage 版本一致 ---
+_venv_dir = os.path.expanduser('~/.local/share/pipx/venvs/yt-dlp')
+_venv_py = os.path.join(_venv_dir, 'bin', 'python')
+if os.path.exists(_venv_py) and os.path.realpath(sys.prefix) != os.path.realpath(_venv_dir):
+    os.execv(_venv_py, [_venv_py, os.path.abspath(__file__), *sys.argv[1:]])
+try:
+    import yt_dlp  # noqa: F401
+except ImportError:
+    raise SystemExit('未找到 yt_dlp，请先运行 install.sh 或 pipx install yt-dlp')
+
+import shutil
+import sqlite3
+import tempfile
+import datetime
+import configparser
+
+CRITICAL = ('__Secure-3PSID', '__Secure-1PSID', 'SID', 'LOGIN_INFO',
+            'HSID', 'SSID', 'APISID', 'SAPISID')
+BONUS = ('__Secure-3PAPISID', '__Secure-1PAPISID',
+         '__Secure-3PSIDTS', '__Secure-1PSIDTS')
+
+# 会被浏览器/YouTube 频繁轮换，保留在静态文件里容易导致整份 Cookie 失效
+ROTATING = ('__Secure-1PSIDTS', '__Secure-3PSIDTS')
+
+HOME = os.path.expanduser('~')
+CONFIG_DIR = os.path.join(HOME, '.config', 'yt-dlp')
+OUT = os.path.join(CONFIG_DIR, 'youtube-cookies.txt')
+BROWSERS = ('firefox', 'chrome', 'edge')
+DEDICATED_HINT = 'ytdlp'          # 专用 Firefox 配置目录名包含此串
+
+
+def _printable(v):
+    return bool(v) and all(32 <= ord(ch) < 127 for ch in str(v))
+
+
+def _score(jar):
+    yt = [c for c in jar if 'youtube' in c.domain]
+    vals = {c.name: c.value for c in yt}
+    if not _printable(vals.get('SID')) or not (
+            _printable(vals.get('__Secure-3PSID')) or _printable(vals.get('__Secure-1PSID'))):
+        return -1
+    crit_ok = sum(1 for n in CRITICAL if _printable(vals.get(n)))
+    bonus_ok = sum(1 for n in BONUS if _printable(vals.get(n)))
+    return crit_ok * 10000 + bonus_ok * 500 + len(yt)
+
+
+def _firefox_profiles():
+    roots = [os.path.join(HOME, '.config', 'mozilla', 'firefox'),
+             os.path.join(HOME, '.mozilla', 'firefox')]
+    found = []
+    for root in roots:
+        ini = os.path.join(root, 'profiles.ini')
+        names = set()
+        if os.path.exists(ini):
+            cp = configparser.ConfigParser()
+            try:
+                cp.read(ini)
+            except Exception:
+                cp = None
+            if cp is not None:
+                for sec in cp.sections():
+                    if not sec.startswith('Profile'):
+                        continue
+                    path = cp.get(sec, 'Path', fallback=None)
+                    if not path:
+                        continue
+                    if cp.getboolean(sec, 'IsRelative', fallback=True):
+                        path = os.path.basename(path)
+                    names.add(path)
+        if os.path.isdir(root):
+            for entry in os.listdir(root):
+                d = os.path.join(root, entry)
+                if os.path.isdir(d) and os.path.exists(os.path.join(d, 'cookies.sqlite')):
+                    names.add(entry)
+        for n in names:
+            cand = n if os.path.isabs(n) else os.path.join(root, n)
+            if os.path.isdir(cand):
+                found.append(cand)
+    return found
+
+
+def _chromium_profiles(base):
+    found = []
+    if not os.path.isdir(base):
+        return found
+    for entry in os.listdir(base):
+        d = os.path.join(base, entry)
+        if not os.path.isdir(d):
+            continue
+        if os.path.exists(os.path.join(d, 'Network', 'Cookies')) or \
+                os.path.exists(os.path.join(d, 'Cookies')):
+            found.append(d)
+    return found
+
+
+def _candidates(only=None):
+    order = [only] if only else list(BROWSERS)
+    for browser in order:
+        if browser == 'firefox':
+            for p in _firefox_profiles():
+                yield ('firefox:' + os.path.basename(p), browser, p)
+        elif browser == 'chrome':
+            for p in _chromium_profiles(os.path.join(HOME, '.config', 'google-chrome')):
+                yield ('chrome:' + os.path.basename(p), browser, p)
+        elif browser == 'edge':
+            for p in _chromium_profiles(os.path.join(HOME, '.config', 'microsoft-edge')):
+                yield ('edge:' + os.path.basename(p), browser, p)
+
+
+def _cookie_relpath(browser, profile_dir):
+    if browser == 'firefox':
+        return 'cookies.sqlite'
+    for rel in ('Network/Cookies', 'Cookies'):
+        if os.path.exists(os.path.join(profile_dir, rel)):
+            return rel
+    return 'Cookies'
+
+
+def _snapshot_profile(browser, profile_dir):
+    rel = _cookie_relpath(browser, profile_dir)
+    src = os.path.join(profile_dir, rel)
+    td = tempfile.mkdtemp(prefix='ytck-')
+    try:
+        dst = os.path.join(td, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        for suffix in ('', '-wal', '-shm', '-journal'):
+            s = src + suffix
+            if os.path.exists(s):
+                shutil.copy2(s, dst + suffix)
+        return td
+    except Exception:
+        shutil.rmtree(td, ignore_errors=True)
+        raise
+
+
+def _db_freshness(browser, snapshot_dir):
+    rel = 'cookies.sqlite' if browser == 'firefox' else 'Cookies'
+    if browser != 'firefox':
+        for r in ('Network/Cookies', 'Cookies'):
+            if os.path.exists(os.path.join(snapshot_dir, r)):
+                rel = r
+                break
+    db = os.path.join(snapshot_dir, rel)
+    try:
+        con = sqlite3.connect(db)
+        if browser == 'firefox':
+            v = con.execute(
+                "SELECT MAX(lastAccessed) FROM moz_cookies WHERE host LIKE '%youtube%'").fetchone()[0]
+            return (v or 0) / 1e6
+        v = con.execute(
+            "SELECT MAX(last_access_utc) FROM cookies WHERE host_key LIKE '%youtube%'").fetchone()[0]
+        if not v:
+            return 0
+        return (datetime.datetime(1601, 1, 1) + datetime.timedelta(microseconds=v)).timestamp()
+    except Exception:
+        return 0
+    finally:
+        try:
+            con.close()
+        except Exception:
+            pass
+
+
+def _load_youtube_cookies(browser, snapshot_dir):
+    from yt_dlp.cookies import load_cookies
+    from yt_dlp import YoutubeDL
+    ydl = YoutubeDL({'quiet': True, 'no_warnings': True})
+    return load_cookies(None, (browser, snapshot_dir), ydl)
+
+
+def _strip_rotating(path):
+    with open(path, 'r', encoding='utf-8', errors='replace') as f:
+        lines = f.readlines()
+    kept = []
+    for ln in lines:
+        if not ln.startswith('#'):
+            p = ln.rstrip('\n').split('\t')
+            if len(p) == 7 and p[5] in ROTATING:
+                continue
+        kept.append(ln)
+    with open(path, 'w', encoding='utf-8') as f:
+        f.writelines(kept)
+
+
+def _atomic_save(jar, path, keep_psidts=False):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + '.tmp'
+    jar.save(tmp, ignore_discard=True, ignore_expires=True)
+    if not keep_psidts:
+        _strip_rotating(tmp)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def main(argv):
+    only = None
+    show = False
+    keep_psidts = False
+    for a in argv[1:]:
+        if a in ('--show', '-s'):
+            show = True
+        elif a == '--keep-psidts':
+            keep_psidts = True
+        elif a.startswith('-'):
+            print('未知参数:', a, file=sys.stderr)
+            return 2
+        else:
+            if a not in BROWSERS:
+                print('未知浏览器:', a, '（可选 %s）' % ', '.join(BROWSERS), file=sys.stderr)
+                return 2
+            only = a
+
+    # 收集所有候选并逐个检测
+    results = []   # (name, browser, pdir, score, freshness)
+    for name, browser, pdir in _candidates(only):
+        snap = None
+        try:
+            snap = _snapshot_profile(browser, pdir)
+            freshness = _db_freshness(browser, snap)
+            jar = _load_youtube_cookies(browser, snap)
+        except Exception as e:
+            print('  [跳过] %-40s %s' % (name, type(e).__name__))
+            continue
+        finally:
+            if snap:
+                shutil.rmtree(snap, ignore_errors=True)
+
+        s = _score(jar)
+        if s < 0:
+            print('  [无效] %-40s 未能解密/未登录' % name)
+            continue
+        yt = len([c for c in jar if 'youtube' in c.domain])
+        when = (datetime.datetime.fromtimestamp(freshness).strftime('%Y-%m-%d %H:%M')
+                if freshness else '未知')
+        print('  [可用] %-40s 评分=%d YouTube=%d 最近使用=%s' % (name, s, yt, when))
+        results.append((name, browser, pdir, s, freshness))
+
+    if not results:
+        print('✗ 未找到可用的 YouTube 登录 Cookie。', file=sys.stderr)
+        print('  请运行 yt-login 在专用 Firefox 配置中登录 YouTube，或在使用中的浏览器里登录。',
+              file=sys.stderr)
+        return 1
+
+    # 优先：名为 ytdlp 的专用配置
+    preferred = [r for r in results if DEDICATED_HINT in os.path.basename(r[2]).lower()]
+    pool = preferred if preferred else results
+
+    # 再按 (最近使用, 评分) 选
+    pool.sort(key=lambda r: (r[4], r[3]), reverse=True)
+    name, browser, pdir, s, freshness = pool[0]
+
+    snap = _snapshot_profile(browser, pdir)
+    try:
+        jar = _load_youtube_cookies(browser, snap)
+    finally:
+        shutil.rmtree(snap, ignore_errors=True)
+
+    yt = len([c for c in jar if 'youtube' in c.domain])
+    if show:
+        print('最佳来源:', name, '| YouTube Cookie:', yt)
+        return 0
+
+    _atomic_save(jar, OUT, keep_psidts=keep_psidts)
+    print('✓ 已导出 %d 条 YouTube Cookie（来源 %s）' % (yt, name))
+    if not keep_psidts:
+        print('  （已剔除会轮换的 PSIDTS，避免整份 Cookie 被判失效）')
+    print('  ->', OUT)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

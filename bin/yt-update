@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# yt-update — 自动更新 pipx 安装的 yt-dlp
+set -uo pipefail
+
+export PATH="${HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
+LOG="${HOME}/.local/state/yt-dlp-update.log"
+mkdir -p "$(dirname "$LOG")"
+
+{
+    echo "==== $(date '+%Y-%m-%d %H:%M:%S') ===="
+    if ! command -v pipx >/dev/null 2>&1; then
+        echo "ERROR: pipx not found"
+        exit 1
+    fi
+    before="$(yt-dlp --version 2>/dev/null || echo unknown)"
+    pipx upgrade yt-dlp 2>&1
+    after="$(yt-dlp --version 2>/dev/null || echo unknown)"
+    echo "version: ${before} -> ${after}"
+} >>"$LOG" 2>&1

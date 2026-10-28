@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# yt-login — 打开“专用 yt-dlp Firefox 配置”用于登录 YouTube
+#
+# 只需在首次使用 / 会话失效时运行一次：
+#   1. 在弹出的 Firefox 里登录 YouTube
+#   2. 登录成功、能看到自己头像后，直接关闭这个 Firefox 窗口
+#   3. 之后用 yt 下载即可（Cookie 不会再被浏览器轮换）
+set -euo pipefail
+PROFILE="${HOME}/.config/mozilla/firefox/ytdlp.default-release"
+if [ ! -d "$PROFILE" ]; then
+    firefox -CreateProfile "ytdlp $PROFILE" >/dev/null 2>&1 || true
+fi
+exec firefox --profile "$PROFILE" --no-remote --new-window "https://www.youtube.com/"

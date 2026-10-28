@@ -1,0 +1,6 @@
+[Unit]
+Description=Export YouTube login cookies from browsers for yt-dlp
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/yt-cookies

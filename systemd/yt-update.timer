@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodic auto-update of yt-dlp
+
+[Timer]
+OnBootSec=5min
+OnCalendar=*-*-* 00/6:00:00
+RandomizedDelaySec=20min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# yt — 免引号下载 YouTube 链接（自动刷新 Cookie）
+#
+# 用法：
+#   yt                     # 读取剪贴板里的第一个链接并下载（推荐，免引号/免粘贴）
+#   yt -f best             # 参数都当作 yt-dlp 选项，链接仍从剪贴板取
+#   yt <URL>               # 直接给链接（含 & 时仍需引号，这是 shell 语法限制）
+#   yt -f best <URL>       # 选项 + 链接混用
+#
+# 每次运行都会先静默刷新一次 Cookie（等价于自动执行 yt-cookies）。
+set -uo pipefail
+
+YTDLP="${YTDLP:-yt-dlp}"
+COOKIES_BIN="${HOME}/.local/bin/yt-cookies"
+
+refresh_cookies() {
+    [ -x "$COOKIES_BIN" ] || return 0
+    "$COOKIES_BIN" >/dev/null 2>&1 || true
+}
+
+read_clip() {
+    if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-paste >/dev/null 2>&1; then
+        wl-paste --no-newline 2>/dev/null
+    elif command -v xclip >/dev/null 2>&1; then
+        xclip -selection clipboard -o 2>/dev/null
+    elif command -v xsel >/dev/null 2>&1; then
+        xsel --clipboard --output 2>/dev/null
+    fi
+}
+
+refresh_cookies
+
+extra=()
+url=""
+for a in "$@"; do
+    case "$a" in
+        http://*|https://*) url="$a" ;;
+        *) extra+=("$a") ;;
+    esac
+done
+
+if [ -z "$url" ]; then
+    clip="$(read_clip)"
+    url="$(printf '%s' "$clip" | grep -oE 'https?://[^[:space:]"<>]+' | head -n1 || true)"
+fi
+
+if [ -z "$url" ]; then
+    echo "剪贴板里没有找到链接。" >&2
+    echo "请先复制视频地址，或直接传参（含 & 时用引号）：yt \"URL\"" >&2
+    exit 1
+fi
+
+echo "→ 下载: $url"
+exec "$YTDLP" "${extra[@]}" "$url"
