@@ -74,10 +74,18 @@ if command -v systemctl >/dev/null 2>&1; then
         warn "启用定时器失败（请在图形登录会话中手动执行 systemctl --user enable --now yt-cookies.timer yt-update.timer）"
 fi
 
-# ---------- 6. 首次导出 ----------
+# ---------- 6. 首次导出（失败则自动进入专用 Firefox 登录流程） ----------
 info "首次导出 YouTube Cookie"
-if ! "${BIN}/yt-cookies"; then
-    warn "首次导出失败。请运行 'yt-login' 登录 YouTube（或在使用中的浏览器里登录）后，再运行 'yt-cookies'"
+if "${BIN}/yt-cookies"; then
+    info "已找到有效 YouTube Cookie，无需登录。"
+elif command -v firefox >/dev/null 2>&1 && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
+    warn "未找到有效 Cookie，自动打开专用 Firefox 完成登录。"
+    warn "在弹出的 Firefox 里登录 YouTube、看到头像后关闭窗口，脚本会自动导出 Cookie。"
+    "${BIN}/yt-login" || \
+        warn "自动登录未完成。可稍后手动运行 'yt-login' 再 'yt-cookies'"
+else
+    warn "首次导出失败，且未检测到图形环境/Firefox。"
+    warn "请在有桌面的会话里安装 Firefox 后运行 'yt-login' 登录 YouTube，再 'yt-cookies'"
 fi
 
 # ---------- 依赖提示 ----------
@@ -91,9 +99,8 @@ cat <<EOF
 ──────────────────────────────────────────
 ✅ 安装完成
 
-接下来（仅首次）：
-  1) yt-login          # 在专用 Firefox 里登录 YouTube，成功后关闭窗口
-  2) yt-cookies        # 导出 Cookie（之后每 30 分钟自动刷新）
+接下来（仅首次，若未自动登录）：
+  1) yt-login          # 在专用 Firefox 里登录 YouTube，关闭窗口后自动导出 Cookie
 
 日常下载（复制链接后直接敲）：
   yt                   # 自动读剪贴板 + 刷新 Cookie

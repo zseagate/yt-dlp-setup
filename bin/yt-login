@@ -1,13 +1,47 @@
 #!/usr/bin/env bash
 # yt-login — 打开“专用 yt-dlp Firefox 配置”用于登录 YouTube
 #
-# 只需在首次使用 / 会话失效时运行一次：
-#   1. 在弹出的 Firefox 里登录 YouTube
-#   2. 登录成功、能看到自己头像后，直接关闭这个 Firefox 窗口
-#   3. 之后用 yt 下载即可（Cookie 不会再被浏览器轮换）
+# 首次使用 / 会话失效时运行一次：
+#   1. 弹出的 Firefox 里登录 YouTube；
+#   2. 登录成功、能看到自己头像后，直接关闭这个 Firefox 窗口；
+#   3. 脚本检测到窗口关闭后，自动导出并校验 Cookie（无需再手动 yt-cookies）。
+#
+# 之后用 yt 下载即可（Cookie 不会再被浏览器轮换）。
+#
+# 可选参数：
+#   --no-export   只打开浏览器，不自动导出（由你之后手动执行 yt-cookies）
 set -euo pipefail
+
 PROFILE="${HOME}/.config/mozilla/firefox/ytdlp.default-release"
+COOKIES_BIN="${HOME}/.local/bin/yt-cookies"
+NO_EXPORT=0
+[ "${1:-}" = "--no-export" ] && NO_EXPORT=1
+
+# 若专用配置不存在则创建
 if [ ! -d "$PROFILE" ]; then
     firefox -CreateProfile "ytdlp $PROFILE" >/dev/null 2>&1 || true
 fi
-exec firefox --profile "$PROFILE" --no-remote --new-window "https://www.youtube.com/"
+
+echo "==> 打开专用 Firefox（配置 ytdlp.default-release）。"
+echo "    登录 YouTube、看到右上角头像后，直接关闭窗口；脚本会自动导出 Cookie。"
+
+# 前台等待，直到用户关闭 Firefox
+firefox --profile "$PROFILE" --no-remote --new-window "https://www.youtube.com/" || true
+
+if [ "$NO_EXPORT" -eq 1 ]; then
+    exit 0
+fi
+
+echo
+echo "==> 检测到 Firefox 已关闭，正在自动导出 YouTube Cookie…"
+if [ ! -x "$COOKIES_BIN" ]; then
+    echo "!! 未找到 yt-cookies（${COOKIES_BIN}），请先运行 install.sh。" >&2
+    exit 1
+fi
+if ! "$COOKIES_BIN"; then
+    echo "!! Cookie 导出失败：请重新运行 yt-login，并确认在 Firefox 里已登录 YouTube。" >&2
+    exit 1
+fi
+
+echo
+echo "==> ✅ Cookie 已导出。现在复制视频链接，直接敲 yt 即可下载。"

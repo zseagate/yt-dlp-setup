@@ -41,14 +41,14 @@ cd ~/projects/yt-dlp-setup
 2. 把 `yt`、`yt-cookies`、`yt-update`、`yt-login` 装到 `~/.local/bin`
 3. 写入 `~/.config/yt-dlp/config`
 4. 安装并启用 systemd 用户定时器
-5. 尝试首次导出 Cookie
+5. 首次导出 Cookie；若没有有效 Cookie 且有图形环境，则**自动打开专用 Firefox 登录流程**
 
-## 首次使用
+## 首次使用（已自动化）
 
-```bash
-yt-login      # 弹出专用 Firefox，登录 YouTube，看到头像后关闭窗口
-yt-cookies    # 导出 Cookie（之后自动刷新）
-```
+`install.sh` 在检测不到有效 Cookie 时会自动打开专用 Firefox（配置 `ytdlp.default-release`），你只需：
+
+1. 在弹窗里登录 YouTube，看到右上角头像后**关闭窗口**；
+2. 脚本检测到窗口关闭后**自动导出 Cookie**。
 
 之后复制任意 YouTube 链接，直接：
 
@@ -57,6 +57,19 @@ yt
 ```
 
 即可下载到当前目录。
+
+> 若安装时未自动登录（无图形环境等），可随时手动触发，同样只需登录后关闭窗口即自动导出：
+> ```bash
+> yt-login      # 登录 YouTube，关闭窗口后自动导出 Cookie
+> ```
+
+## 会话失效时（同一条命令搞定）
+
+再遇到 `Sign in to confirm you're not a bot` 时：
+
+```bash
+yt-login      # 重新登录，关闭窗口后自动重新导出 Cookie
+```
 
 也可以：
 
@@ -95,8 +108,8 @@ yt-dlp-setup/
 ## 常见问题
 
 **报 `Sign in to confirm you're not a bot`**
-1. 运行 `yt-login` 重新登录 YouTube，关闭窗口后再 `yt-cookies`；
-2. 确认 `yt-cookies --show` 选中的来源是有效会话。
+1. 运行 `yt-login` 重新登录 YouTube，看到头像后关闭窗口（脚本自动重新导出 Cookie）；
+2. 确认 `yt-cookies --show` 选中的来源是 `ytdlp` 专用会话。
 
 **Chrome / Edge 的 Cookie 用不了**
 Chromium 系 Cookie 依赖系统钥匙串中的 `Safe Storage` 密钥。若钥匙串被重建/密钥丢失，
