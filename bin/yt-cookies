@@ -16,7 +16,7 @@
   yt-cookies                 # 自动检测并导出
   yt-cookies firefox         # 只用 Firefox
   yt-cookies --show          # 只检测，不写文件
-  yt-cookies --keep-psidts   # 保留 PSIDTS（默认剔除）
+  yt-cookies --strip-psidts  # 剔除 PSIDTS（默认保留，YouTube 需要 PSIDTS 验证会话）
 """
 
 import os
@@ -51,6 +51,7 @@ CONFIG_DIR = os.path.join(HOME, '.config', 'yt-dlp')
 OUT = os.path.join(CONFIG_DIR, 'youtube-cookies.txt')
 BROWSERS = ('firefox', 'chrome', 'edge')
 DEDICATED_HINT = 'ytdlp'          # 专用 Firefox 配置目录名包含此串
+DEDICATED_MAX_AGE = 7 * 86400     # 专用配置超过此秒数未使用则不再优先
 
 
 def _printable(v):
@@ -206,11 +207,11 @@ def _strip_rotating(path):
         f.writelines(kept)
 
 
-def _atomic_save(jar, path, keep_psidts=False):
+def _atomic_save(jar, path, strip_psidts=False):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + '.tmp'
     jar.save(tmp, ignore_discard=True, ignore_expires=True)
-    if not keep_psidts:
+    if strip_psidts:
         _strip_rotating(tmp)
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
@@ -219,12 +220,12 @@ def _atomic_save(jar, path, keep_psidts=False):
 def main(argv):
     only = None
     show = False
-    keep_psidts = False
+    strip_psidts = False
     for a in argv[1:]:
         if a in ('--show', '-s'):
             show = True
-        elif a == '--keep-psidts':
-            keep_psidts = True
+        elif a == '--strip-psidts':
+            strip_psidts = True
         elif a.startswith('-'):
             print('未知参数:', a, file=sys.stderr)
             return 2
@@ -265,9 +266,11 @@ def main(argv):
               file=sys.stderr)
         return 1
 
-    # 优先：名为 ytdlp 的专用配置
-    preferred = [r for r in results if DEDICATED_HINT in os.path.basename(r[2]).lower()]
-    pool = preferred if preferred else results
+    # 优先：名为 ytdlp 的专用配置，但仅当其近期使用过（否则按最近使用时间选所有配置）
+    now = datetime.datetime.now().timestamp()
+    dedicated = [r for r in results if DEDICATED_HINT in os.path.basename(r[2]).lower()
+                 and (now - r[4]) < DEDICATED_MAX_AGE]
+    pool = dedicated if dedicated else results
 
     # 再按 (最近使用, 评分) 选
     pool.sort(key=lambda r: (r[4], r[3]), reverse=True)
@@ -284,10 +287,10 @@ def main(argv):
         print('最佳来源:', name, '| YouTube Cookie:', yt)
         return 0
 
-    _atomic_save(jar, OUT, keep_psidts=keep_psidts)
+    _atomic_save(jar, OUT, strip_psidts=strip_psidts)
     print('✓ 已导出 %d 条 YouTube Cookie（来源 %s）' % (yt, name))
-    if not keep_psidts:
-        print('  （已剔除会轮换的 PSIDTS，避免整份 Cookie 被判失效）')
+    if not strip_psidts:
+        print('  （已保留 PSIDTS，YouTube 需要这些 Cookie 验证会话）')
     print('  ->', OUT)
     return 0
 
