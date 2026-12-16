@@ -30,7 +30,7 @@ sudo apt install pipx ffmpeg xclip
 ## 安装
 
 ```bash
-git clone <本仓库地址> ~/projects/yt-dlp-setup
+git clone https://github.com/zseagate/yt-dlp-setup.git ~/projects/yt-dlp-setup
 cd ~/projects/yt-dlp-setup
 ./install.sh
 ```
