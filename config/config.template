@@ -1,5 +1,6 @@
 # managed by yt-dlp-setup
 --remote-components ejs:github
 --cookies @HOME@/.config/yt-dlp/youtube-cookies.txt
+--download-archive @HOME@/.config/yt-dlp/archive.txt
 -f bv*[vcodec^=avc1]+ba[acodec^=mp4a]/bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b
 --merge-output-format mp4
